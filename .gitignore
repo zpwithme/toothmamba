@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Large data and logs
+*.whl
+log/
+cases/
+result_good/
+*.npy
+*.log
+*.obj
+*.plan3
+*.txt
+dataset_csv/
+
+# Environment
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/

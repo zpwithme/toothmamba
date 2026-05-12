@@ -1,0 +1,13 @@
+model: { 
+  NAME: ColLossMamba,
+  trans_dim: 512,
+  depth: 4,
+  dgc_dim: 40,
+  num_heads: 4,
+  group_size: 32,
+  num_group: 64,
+  encoder_dims: 256,
+  rms_norm: False,
+  drop_path: 0.2,
+  drop_out: 0.,
+}

@@ -1,0 +1,13 @@
+base_model_path: '/mnt/mydisk1/pzh/toothmamba/log/Predictor/version_1468/checkpoints/epoch=37-step=5700.ckpt'
+adap_kl_ctrl: False
+init_kl_coef: 0.2
+target: 6
+horizon: 10000
+center_reward_scale: 1.0
+pca_reward_scale: 1.0
+gamma: 1.0
+lam: 0.95
+clip_value_range: 0.2
+clip_ratio_range: 0.2
+v_coef: 1
+ppo_epoch: 4
