@@ -51,6 +51,10 @@ parser.add_argument('--val_split_ratio', type=float, default=0.1, help="ratio to
 parser.add_argument('--test_split_ratio', type=float, default=0.1, help="ratio to split test data from whole dataset")
 parser.add_argument('--result_path', type=str, default="/mnt/mydisk1/pzh/toothmamba/result/", help="path to save pcd result")
 parser.add_argument('--plan_path', type=str, default="/mnt/mydisk1/pzh/auto_tooth_arrangement-master/dataset", help="path to load plan")
+parser.add_argument('--sdf_loss_weight', type=float, default=0.1, help="weight for online SDF collision loss")
+parser.add_argument('--sdf_margin', type=float, default=0.2, help="clearance margin in mm for online SDF collision loss")
+parser.add_argument('--sdf_query_points', type=int, default=64, help="query points per tooth for online SDF collision loss")
+parser.add_argument('--sdf_obstacle_points', type=int, default=128, help="obstacle surface points per tooth for online SDF collision loss")
 # DVAE parameters
 parser.add_argument('--group_size', type=int, default=32, help="size of a point group")
 parser.add_argument('--num_group', type=int, default=64, help="num_points after fps")

@@ -7,7 +7,7 @@ import pytorch_lightning as pl
 import numpy as np
 from model import ToothEncoder, Tooth_VAE, Tooth_AE, DGCNN
 from loss import GeometricReconstructionLoss, KLDLoss
-from utils import compute_neighbor_tooth_distance_loss, save_pcd, get_bidirection_ME_rot, get_bidirection_ME_trans, get_ME_trans, get_ME_rot, get_PCT, cal_pct_auc, save_npy, get_result, nll_loss, DirectionLoss
+from utils import compute_neighbor_tooth_distance_loss, compute_online_sdf_collision_loss, save_pcd, get_bidirection_ME_rot, get_bidirection_ME_trans, get_ME_trans, get_ME_rot, get_PCT, cal_pct_auc, save_npy, get_result, nll_loss, DirectionLoss
 import os
 from message import build_model_from_cfg
 from collections import OrderedDict
@@ -553,6 +553,10 @@ class TargetPredictor(pl.LightningModule):
         self.kld_loss = KLDLoss()
         self.mse_loss = nn.MSELoss()
         self.directionLoss = DirectionLoss(mode='mean')
+        self.sdf_loss_weight = getattr(args, 'sdf_loss_weight', 0.1)
+        self.sdf_margin = getattr(args, 'sdf_margin', 0.2)
+        self.sdf_query_points = getattr(args, 'sdf_query_points', 64)
+        self.sdf_obstacle_points = getattr(args, 'sdf_obstacle_points', 128)
         self.train_from_ckpt = args.train_from_ckpt
         if self.train_from_ckpt is True:
             self.load_Predictor(args.predictor_ckpt)
@@ -660,14 +664,19 @@ class TargetPredictor(pl.LightningModule):
         rot_loss = torch.sum(torch.sum(F.smooth_l1_loss(pred_rot, target_rot, reduction= "none"), dim=-1)) / pred_trans.shape[0]
         trans_loss = torch.sum(torch.sum(F.smooth_l1_loss(pred_trans, target_trans, reduction= "none"), dim=-1)) / pred_trans.shape[0]
         neighbor_loss = compute_neighbor_tooth_distance_loss(far_points_tensor, near_points_tensor, center, pca, pred_trans, pred_rot) * 0.5
+        sdf_loss = compute_online_sdf_collision_loss(raw_tooth, center, pred_trans, pred_rot,
+                                 margin=self.sdf_margin,
+                                 query_points=self.sdf_query_points,
+                                 obstacle_points=self.sdf_obstacle_points)
+        weighted_sdf_loss = self.sdf_loss_weight * sdf_loss
         
         with torch.no_grad():
             ME_trans = get_ME_trans(pred_trans, target_trans)
             ME_rot = get_ME_rot(pred_rot, target_rot)
         
-        loss = trans_loss + rot_loss * 0.1 + neighbor_loss
+        loss = trans_loss + rot_loss * 0.1 + neighbor_loss + weighted_sdf_loss
         # self.log("train_trans", ME_trans, on_epoch=True, prog_bar=True,  sync_dist=True)
-        self.log_dict({"loss": loss, "trans_loss": trans_loss, "rot_loss": rot_loss * 0.1, "neighbor_loss": neighbor_loss, "ME_trans": ME_trans, "ME_rot": ME_rot}, sync_dist=True, prog_bar=False)
+        self.log_dict({"loss": loss, "trans_loss": trans_loss, "rot_loss": rot_loss * 0.1, "neighbor_loss": neighbor_loss, "sdf_loss": weighted_sdf_loss, "sdf_loss_raw": sdf_loss, "ME_trans": ME_trans, "ME_rot": ME_rot}, sync_dist=True, prog_bar=False)
         return loss
     
     def validation_step(self, batch, batch_idx):
@@ -688,12 +697,17 @@ class TargetPredictor(pl.LightningModule):
         rot_loss = torch.sum(torch.sum(F.smooth_l1_loss(pred_rot, target_rot, reduction= "none"), dim=-1)) / pred_trans.shape[0]
         trans_loss = torch.sum(torch.sum(F.smooth_l1_loss(pred_trans, target_trans, reduction= "none"), dim=-1)) / pred_trans.shape[0]
         neighbor_loss = compute_neighbor_tooth_distance_loss(far_points_tensor, near_points_tensor, center, pca, pred_trans, pred_rot) * 0.5
+        sdf_loss = compute_online_sdf_collision_loss(raw_tooth, center, pred_trans, pred_rot,
+                                 margin=self.sdf_margin,
+                                 query_points=self.sdf_query_points,
+                                 obstacle_points=self.sdf_obstacle_points)
+        weighted_sdf_loss = self.sdf_loss_weight * sdf_loss
         
         with torch.no_grad():
             ME_trans = get_ME_trans(pred_trans, target_trans)
             ME_rot = get_ME_rot(pred_rot, target_rot)
         
-        loss = trans_loss + rot_loss + neighbor_loss
+        loss = trans_loss + rot_loss + neighbor_loss + weighted_sdf_loss
 
         self.log("val_loss", loss, on_epoch=True, prog_bar=True, sync_dist=True)
         self.log("val_trans", ME_trans, on_epoch=True, prog_bar=True,  sync_dist=True)
@@ -701,6 +715,8 @@ class TargetPredictor(pl.LightningModule):
         self.log("val_trans_loss", trans_loss, on_epoch=True, prog_bar=False, sync_dist=True)
         self.log("val_rot_loss", rot_loss, on_epoch=True, prog_bar=False, sync_dist=True)
         self.log("val_neighbor_loss", neighbor_loss, on_epoch=True, prog_bar=False, sync_dist=True)
+        self.log("val_sdf_loss", weighted_sdf_loss, on_epoch=True, prog_bar=False, sync_dist=True)
+        self.log("val_sdf_loss_raw", sdf_loss, on_epoch=True, prog_bar=False, sync_dist=True)
 
     def test_step(self, batch, batch_idx):
         

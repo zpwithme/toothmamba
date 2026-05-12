@@ -401,4 +401,104 @@ def compute_neighbor_tooth_distance_loss(far_points_tensor, near_points_tensor, 
     if reduction == 'mean':
         return per_tooth.mean()
     return per_tooth
+
+
+def get_adjacent_tooth_pairs(num_teeth: int, arch_size: int = 14):
+    pairs = []
+    first_arch_end = min(arch_size, num_teeth)
+    for tooth_idx in range(max(0, first_arch_end - 1)):
+        pairs.append((tooth_idx, tooth_idx + 1))
+    for tooth_idx in range(arch_size, max(arch_size, num_teeth - 1)):
+        pairs.append((tooth_idx, tooth_idx + 1))
+    return pairs
+
+
+def _to_tooth_points_btn3(raw_tooth):
+    if raw_tooth.dim() != 4:
+        raise ValueError(f"raw_tooth must be 4D, got {tuple(raw_tooth.shape)}")
+    if raw_tooth.shape[-1] == 3:
+        return raw_tooth
+    if raw_tooth.shape[-2] == 3:
+        return raw_tooth.transpose(-1, -2).contiguous()
+    raise ValueError(f"raw_tooth must be (B,T,N,3) or (B,T,3,N), got {tuple(raw_tooth.shape)}")
+
+
+def _sample_point_indices(num_points: int, sample_count: int, device):
+    sample_count = min(num_points, max(1, int(sample_count)))
+    if sample_count == num_points:
+        return torch.arange(num_points, device=device)
+    return torch.linspace(0, num_points - 1, steps=sample_count, device=device).round().long()
+
+
+def transform_to_predicted_tooth_points(raw_tooth, centers, trans, rot):
+    points = _to_tooth_points_btn3(raw_tooth).to(dtype=trans.dtype, device=trans.device)
+    centers = centers.to(dtype=trans.dtype, device=trans.device)
+    rot_matrix = quaternion_to_matrix(rot)
+    local_points = points - centers.unsqueeze(2)
+    return torch.matmul(local_points, rot_matrix) + centers.unsqueeze(2) + trans.unsqueeze(2)
+
+
+def compute_online_sdf_collision_loss(raw_tooth, centers, trans, rot, margin: float = 0.2,
+                                      query_points: int = 64, obstacle_points: int = 128,
+                                      neighbor_pairs=None, reduction: str = 'mean',
+                                      return_details: bool = False):
+    """Online surface-sampled SDF collision loss for predicted final tooth poses.
+
+    The training batch only contains sampled tooth surfaces, not watertight mesh faces, so this
+    computes a differentiable online SDF proxy from the currently predicted point clouds. For each
+    adjacent tooth pair, each sampled surface point queries the nearest sampled surface point on the
+    neighbor tooth, and distances below ``margin`` are penalized.
+    """
+    pred_points = transform_to_predicted_tooth_points(raw_tooth, centers, trans, rot)
+    B, T, N, _ = pred_points.shape
+    if neighbor_pairs is None:
+        neighbor_pairs = get_adjacent_tooth_pairs(T)
+    if len(neighbor_pairs) == 0:
+        zero = pred_points.sum() * 0.0
+        return (zero, {"pair_sdf": None, "valid_pairs": None}) if return_details else zero
+
+    device = pred_points.device
+    pair_index = torch.tensor(neighbor_pairs, dtype=torch.long, device=device)
+    src_idx = pair_index[:, 0]
+    dst_idx = pair_index[:, 1]
+    query_idx = _sample_point_indices(N, query_points, device)
+    obstacle_idx = _sample_point_indices(N, obstacle_points, device)
+
+    query_src = pred_points[:, src_idx][:, :, query_idx]
+    query_dst = pred_points[:, dst_idx][:, :, query_idx]
+    obstacle_src = pred_points[:, src_idx][:, :, obstacle_idx]
+    obstacle_dst = pred_points[:, dst_idx][:, :, obstacle_idx]
+
+    pair_count = pair_index.shape[0]
+    src_to_dst = torch.cdist(query_src.reshape(B * pair_count, -1, 3),
+                             obstacle_dst.reshape(B * pair_count, -1, 3))
+    dst_to_src = torch.cdist(query_dst.reshape(B * pair_count, -1, 3),
+                             obstacle_src.reshape(B * pair_count, -1, 3))
+    sdf_src = src_to_dst.min(dim=-1).values.reshape(B, pair_count, -1)
+    sdf_dst = dst_to_src.min(dim=-1).values.reshape(B, pair_count, -1)
+
+    src_penalty = torch.square(F.relu(float(margin) - sdf_src)).mean(dim=-1)
+    dst_penalty = torch.square(F.relu(float(margin) - sdf_dst)).mean(dim=-1)
+    pair_loss = 0.5 * (src_penalty + dst_penalty)
+
+    tooth_valid = torch.sum(torch.abs(_to_tooth_points_btn3(raw_tooth).to(device=device)), dim=(-1, -2)) > 1e-6
+    valid_pairs = tooth_valid[:, src_idx] & tooth_valid[:, dst_idx]
+    pair_loss = pair_loss * valid_pairs.to(dtype=pair_loss.dtype)
+
+    if reduction == 'none':
+        loss = pair_loss
+    else:
+        valid_count = valid_pairs.to(dtype=pair_loss.dtype).sum().clamp(min=1.0)
+        loss = pair_loss.sum() / valid_count
+        if not valid_pairs.any():
+            loss = pred_points.sum() * 0.0
+
+    if return_details:
+        details = {
+            "pair_sdf": torch.cat((sdf_src, sdf_dst), dim=-1),
+            "valid_pairs": valid_pairs,
+            "pred_points": pred_points,
+        }
+        return loss, details
+    return loss
     
